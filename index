@@ -1,0 +1,216 @@
+import datetime
+import threading
+import customtkinter as ctk
+from tkinter import messagebox
+
+from pymobiledevice3.lockdown import create_using_usbmux
+from pymobiledevice3.services.diagnostics import DiagnosticsService
+from pymobiledevice3.services.screenshot import ScreenshotService
+
+# ডার্ক-মোড ও মিনিমালিস্ট থিম
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+
+class IOSToolkitApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+
+        self.title("iOS Toolkit — Info & Quick Tools")
+        self.geometry("500x620")
+        self.resizable(False, False)
+
+        # হেডার
+        self.header = ctk.CTkLabel(
+            self, text="iOS Device Toolkit", font=("Segoe UI", 22, "bold")
+        )
+        self.header.pack(pady=(16, 2))
+
+        self.status_label = ctk.CTkLabel(
+            self, text="অবস্থা: ডিভাইস কানেক্ট করে 'Refresh' দিন", text_color="#9ca3af"
+        )
+        self.status_label.pack(pady=(0, 12))
+
+        # --- ধাপ ১: ডিভাইস ও ব্যাটারি ইনফো কার্ড ---
+        self.info_frame = ctk.CTkFrame(self, width=450, corner_radius=10)
+        self.info_frame.pack(pady=(0, 14), padx=24, fill="x")
+
+        self.info_labels = {}
+        fields = [
+            ("DeviceName", "ডিভাইসের নাম"),
+            ("ProductType", "মডেল আইডি"),
+            ("ProductVersion", "iOS ভার্সন"),
+            ("SerialNumber", "সিরিয়াল নম্বর"),
+            ("BatteryCharge", "বর্তমান চার্জ"),
+            ("CycleCount", "চার্জ সাইকেল"),
+            ("BatteryHealth", "ব্যাটারি হেলথ (আনুমানিক)"),
+        ]
+
+        for idx, (key, title) in enumerate(fields):
+            lbl_title = ctk.CTkLabel(
+                self.info_frame, text=f"{title}:", font=("Segoe UI", 13, "bold"), anchor="w"
+            )
+            lbl_title.grid(row=idx, column=0, padx=(14, 8), pady=4, sticky="w")
+
+            lbl_val = ctk.CTkLabel(
+                self.info_frame, text="—", font=("Segoe UI", 13), text_color="#e5e7eb", anchor="e"
+            )
+            lbl_val.grid(row=idx, column=1, padx=(8, 14), pady=4, sticky="e")
+            self.info_labels[key] = lbl_val
+
+        self.info_frame.grid_columnconfigure(1, weight=1)
+
+        # --- ধাপ ২: কুইক অ্যাকশন বাটন ---
+        self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.btn_frame.pack(pady=(0, 10), padx=24, fill="x")
+
+        self.add_btn(self.btn_frame, "ডিভাইস ও ব্যাটারি রিফ্রেশ", self.refresh_info, "#2563eb", 0, 0, span=2)
+        self.add_btn(self.btn_frame, "রিস্টার্ট (Reboot)", self.reboot_device, "#0284c7", 1, 0)
+        self.add_btn(self.btn_frame, "বন্ধ করুন (Shutdown)", self.shutdown_device, "#b91c1c", 1, 1)
+        self.add_btn(self.btn_frame, "Recovery Mode", self.enter_recovery, "#d97706", 2, 0)
+        self.add_btn(self.btn_frame, "স্ক্রিনশট নিন", self.take_screenshot, "#15803d", 2, 1)
+
+        self.btn_frame.grid_columnconfigure(0, weight=1)
+        self.btn_frame.grid_columnconfigure(1, weight=1)
+
+        # লগ কনসোল
+        self.log_box = ctk.CTkTextbox(self, width=450, height=115, font=("Consolas", 12))
+        self.log_box.pack(pady=(4, 16), padx=24, fill="x")
+        self.log("টুলকিট প্রস্তুত। iPhone ইউএসবি দিয়ে কানেক্ট করে 'Trust' করুন।")
+
+    def add_btn(self, parent, text, cmd, color, row, col, span=1):
+        btn = ctk.CTkButton(
+            parent,
+            text=text,
+            command=cmd,
+            height=36,
+            fg_color=color,
+            font=("Segoe UI", 13, "bold"),
+        )
+        btn.grid(row=row, column=col, columnspan=span, padx=5, pady=5, sticky="ew")
+
+    def log(self, message):
+        self.after(0, lambda: (self.log_box.insert("end", f"> {message}\n"), self.log_box.see("end")))
+
+    def set_status(self, text, color="#9ca3af"):
+        self.after(0, lambda: self.status_label.configure(text=f"অবস্থা: {text}", text_color=color))
+
+    def update_info_ui(self, data):
+        def _apply():
+            for key, val in data.items():
+                if key in self.info_labels:
+                    self.info_labels[key].configure(text=str(val))
+        self.after(0, _apply)
+
+    def run_in_thread(self, target_fn):
+        threading.Thread(target=target_fn, daemon=True).start()
+
+    # --- ফাংশনগুলো ---
+    def refresh_info(self):
+        def task():
+            self.set_status("ডিভাইস পড়া হচ্ছে...", "#f59e0b")
+            try:
+                lockdown = create_using_usbmux()
+                vals = lockdown.all_values
+
+                # ব্যাটারি ডেটা পড়া
+                diag = DiagnosticsService(lockdown)
+                battery = diag.get_battery()
+
+                charge = battery.get("CurrentCapacity")
+                cycles = battery.get("CycleCount", "N/A")
+                design_cap = battery.get("DesignCapacity")
+                max_cap = battery.get("NominalChargeCapacity") or battery.get("AppleRawMaxCapacity")
+
+                if design_cap and max_cap and design_cap > 0:
+                    health = f"{round((max_cap / design_cap) * 100, 1)}%"
+                else:
+                    health = "N/A"
+
+                info = {
+                    "DeviceName": vals.get("DeviceName", "N/A"),
+                    "ProductType": vals.get("ProductType", "N/A"),
+                    "ProductVersion": vals.get("ProductVersion", "N/A"),
+                    "SerialNumber": vals.get("SerialNumber", "N/A"),
+                    "BatteryCharge": f"{charge}%" if charge is not None else "N/A",
+                    "CycleCount": cycles,
+                    "BatteryHealth": health,
+                }
+                self.update_info_ui(info)
+                self.log(f"কানেক্ট হয়েছে: {info['DeviceName']} (iOS {info['ProductVersion']})")
+                self.set_status("ডিভাইস কানেক্টেড", "#22c55e")
+            except Exception as e:
+                self.log(f"এরর: {e}")
+                self.set_status("ডিভাইস পাওয়া যায়নি", "#ef4444")
+
+        self.run_in_thread(task)
+
+    def reboot_device(self):
+        def task():
+            self.set_status("রিস্টার্ট করা হচ্ছে...", "#f59e0b")
+            try:
+                lockdown = create_using_usbmux()
+                DiagnosticsService(lockdown).restart()
+                self.log("রিস্টার্ট কমান্ড পাঠানো হয়েছে।")
+                self.set_status("সফল হয়েছে", "#22c55e")
+            except Exception as e:
+                self.log(f"রিস্টার্ট এরর: {e}")
+                self.set_status("ব্যর্থ হয়েছে", "#ef4444")
+
+        self.run_in_thread(task)
+
+    def shutdown_device(self):
+        if not messagebox.askyesno("নিশ্চিত করুন", "আপনি কি সত্যিই iPhone বন্ধ (Shutdown) করতে চান?"):
+            return
+
+        def task():
+            self.set_status("শাটডাউন করা হচ্ছে...", "#f59e0b")
+            try:
+                lockdown = create_using_usbmux()
+                DiagnosticsService(lockdown).shutdown()
+                self.log("শাটডাউন কমান্ড পাঠানো হয়েছে।")
+                self.set_status("সফল হয়েছে", "#22c55e")
+            except Exception as e:
+                self.log(f"শাটডাউন এরর: {e}")
+                self.set_status("ব্যর্থ হয়েছে", "#ef4444")
+
+        self.run_in_thread(task)
+
+    def enter_recovery(self):
+        if not messagebox.askyesno("নিশ্চিত করুন", "ডিভাইসকে Recovery Mode-এ নিতে চান?"):
+            return
+
+        def task():
+            self.set_status("Recovery Mode-এ নেওয়া হচ্ছে...", "#f59e0b")
+            try:
+                lockdown = create_using_usbmux()
+                lockdown.enter_recovery()
+                self.log("ডিভাইস Recovery Mode-এ প্রবেশ করছে।")
+                self.set_status("সফল হয়েছে", "#22c55e")
+            except Exception as e:
+                self.log(f"Recovery এরর: {e}")
+                self.set_status("ব্যর্থ হয়েছে", "#ef4444")
+
+        self.run_in_thread(task)
+
+    def take_screenshot(self):
+        def task():
+            self.set_status("স্ক্রিনশট নেওয়া হচ্ছে...", "#f59e0b")
+            try:
+                lockdown = create_using_usbmux()
+                png_data = ScreenshotService(lockdown).take_screenshot()
+                filename = f"screenshot_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+                with open(filename, "wb") as f:
+                    f.write(png_data)
+                self.log(f"স্ক্রিনশট সেভ হয়েছে: {filename}")
+                self.set_status("সফল হয়েছে", "#22c55e")
+            except Exception as e:
+                self.log(f"স্ক্রিনশট এরর: {e}")
+                self.set_status("ব্যর্থ হয়েছে", "#ef4444")
+
+        self.run_in_thread(task)
+
+
+if __name__ == "__main__":
+    app = IOSToolkitApp()
+    app.mainloop()
